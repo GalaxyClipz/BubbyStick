@@ -1,0 +1,7 @@
+app/target/
+driver/obj/
+*.pdb
+*.ilk
+*.lib
+*.exp
+/BubbyStick.exe

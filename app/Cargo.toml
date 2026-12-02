@@ -1,0 +1,28 @@
+[package]
+description = "Stick drift fixer. Made for Oculus Rift S, works with any controller."
+license = "MIT"
+name = "bubbystick"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+gilrs = "0.11.2"
+open = "5.4.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tray-icon = "0.27.0"
+vigem-client = "0.1.4"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

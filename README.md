@@ -1,0 +1,100 @@
+<p align="center"><img src="docs/screenshots/5_home_fixed.png" width="720" alt="BubbyStick"></p>
+
+# BubbyStick
+
+**Stick drift fixer for Windows. Made for Oculus Rift S Touch controllers, and works with almost any controller.**
+
+> ## ⚠️ Beta: needs testers
+> This is the first release and it **hasn't been fully tested on real hardware yet**. Here's what is confirmed:
+> - The SteamVR add-on loads in real SteamVR and finds real Rift S controllers.
+> - Live stick values show up in the app.
+> - The drift math, the scan flow and the whole UI pass automated tests, including a fake-SteamVR test and a memory leak soak test.
+>
+> The developer's own Rift S sticks were too broken to judge whether the fix *feels* good in games. **Please try it and [open an issue](../../issues)** with:
+> - your controller model and the results screen (a screenshot is great)
+> - whether drift was gone in game, and how the stick felt
+> - anything that broke
+>
+> If something goes wrong, **Settings → Revert everything** puts everything back to stock.
+
+The Rift S has no deadzone setting, so a worn thumbstick keeps walking or turning you in VR games. BubbyStick scans your sticks, measures how bad the drift is, and fixes it for you: it re-centers the stick and adds a smart round deadzone, then stretches the rest of the range back out so you still get full speed.
+
+- 🎮 **Auto-detects** Rift S / Oculus Touch / other SteamVR controllers, plus Xbox, PlayStation and generic USB/Bluetooth pads
+- 🧪 **20-second guided scan**: hands off, spin full circles, let go
+- 📊 **Shows how much drift it fixed** as a percentage, with a rating for each stick
+- 🔧 **Fixes it automatically**, and you can fine-tune with sliders if you want
+- 🛑 **Tells you when a stick is too worn** to fix, with a **Find Parts Online** button
+- ♻️ **One-click revert** that puts everything back to stock
+- 🪶 Written in Rust: one ~16 MB exe that uses little CPU
+
+## How the fix works
+
+| Controller | Where the fix runs | App needs to stay open? |
+|---|---|---|
+| **VR (Rift S, Touch, Index, any SteamVR controller)** | A small SteamVR add-on (`00bubbystick`) fixes stick values inside SteamVR before any game sees them | **No.** It's permanent until you revert |
+| **Normal pads (Xbox, PS, generic)** | BubbyStick reads the real pad, fixes it, and sends a virtual Xbox pad ([ViGEmBus](https://github.com/nefarius/ViGEmBus)). [HidHide](https://github.com/nefarius/HidHide) hides the real pad from games | **Yes**, minimized to the tray. It starts with Windows automatically |
+
+The VR add-on doesn't touch game files, so it's safe with anti-cheat. It never adds devices; it only adjusts thumbstick X/Y values from other drivers.
+
+## Screenshots
+
+| Scan | Results | Settings |
+|---|---|---|
+| ![scan](docs/screenshots/3_scan_spin.png) | ![results](docs/screenshots/4_results.png) | ![settings](docs/screenshots/6_settings.png) |
+
+## Install & use
+
+1. Download `BubbyStick.exe` from [Releases](../../releases) and run it.
+2. **VR:** install [SteamVR](https://store.steampowered.com/app/250820/SteamVR/) and run it once. In BubbyStick, click **Set up VR**; SteamVR restarts and your controllers appear.
+3. **Normal pads:** install [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) and [HidHide](https://github.com/nefarius/HidHide/releases) (both free).
+4. Click **Scan drift** and follow the steps. Good fixes apply as soon as the scan finishes.
+
+Scan tips for VR:
+- Set the controllers down with the **sticks facing up** and nothing touching them.
+- **Don't open the Meta/Oculus menu** during the scan. While it's open, SteamVR gets zeros instead of your real stick values.
+- You don't need to wear the headset, but Meta Horizon Link and SteamVR must be running.
+
+Ratings:
+
+| Rating | Meaning |
+|---|---|
+| ✅ No drift | Stick is healthy, nothing changed |
+| 🟢 Fixed | Small drift, should feel normal |
+| 🟡 Fixed, small tradeoff | Bigger drift; a slightly larger deadzone ignores tiny moves near the center |
+| 🔴 Too worn | Software can't fix it well. The fix is **not** applied automatically (the stick could feel dead); you can click **Apply anyway**. The app also offers **Find Parts Online** |
+
+## Limits
+
+- The VR fix covers **SteamVR games** (most PC VR games, including non-Steam ones that run through SteamVR). Games that run only on the Meta/Oculus runtime without SteamVR aren't covered yet.
+- If HidHide can't hide an Xbox pad that uses XInput, games may see both the real pad and the fixed pad. Pick the fixed one in game, or use Steam Input's deadzone for that pad.
+- Two identical pads of the same model share one fix.
+
+## Build from source
+
+Requirements: Windows 10/11, [Rust](https://rustup.rs), and Visual Studio 2022+ with C++ tools.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File driver\build.ps1 -test   # builds the SteamVR driver + runs fake-SteamVR tests
+cd app
+cargo test                                                         # math, layout and headless UI flow tests
+cargo build --release                                              # target\release\bubbystick.exe (driver is embedded)
+```
+
+`tools\soak.ps1` runs the app against a fake drifting Rift S and logs memory over time to check for leaks.
+
+## Project layout
+
+```
+app/      Rust app (egui UI, scan + analysis, tray, gamepad fixer)
+driver/   SteamVR driver (C++): hooks IVRDriverInput thumbstick updates, applies the fix, shares raw values
+driver/test/fake_steamvr.cpp   fake SteamVR host used for automated driver tests
+tools/    soak test
+```
+
+## Credits
+
+- [OpenVR](https://github.com/ValveSoftware/openvr) driver header (BSD-3, Valve)
+- [egui/eframe](https://github.com/emilk/egui), [gilrs](https://gitlab.com/gilrs-project/gilrs), [tray-icon](https://github.com/tauri-apps/tray-icon), [vigem-client](https://github.com/CasualX/vigem-client)
+- [ViGEmBus](https://github.com/nefarius/ViGEmBus) and [HidHide](https://github.com/nefarius/HidHide) by Nefarius
+
+MIT License.
