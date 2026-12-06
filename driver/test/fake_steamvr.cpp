@@ -66,6 +66,23 @@ public:
     void Log(const char* m) override { printf("  [driver] %s\n", m); }
 };
 
+class FakeHost : public IVRServerDriverHost {
+public:
+    bool TrackedDeviceAdded(const char*, ETrackedDeviceClass, ITrackedDeviceServerDriver*) override { return true; }
+    void TrackedDevicePoseUpdated(uint32_t, const DriverPose_t&, uint32_t) override { poses++; }
+    void VsyncEvent(double) override {}
+    void VendorSpecificEvent(uint32_t, EVREventType, const VREvent_Data_t&, double) override {}
+    bool IsExiting() override { return false; }
+    bool PollNextEvent(VREvent_t*, uint32_t) override { return false; }
+    void GetRawTrackedDevicePoses(float, TrackedDevicePose_t*, uint32_t) override {}
+    void RequestRestart(const char*, const char*, const char*, const char*) override {}
+    uint32_t GetFrameTimings(Compositor_FrameTiming*, uint32_t) override { return 0; }
+    void SetDisplayEyeToHead(uint32_t, const HmdMatrix34_t&, const HmdMatrix34_t&) override {}
+    void SetDisplayProjectionRaw(uint32_t, const HmdRect2_t&, const HmdRect2_t&) override {}
+    void SetRecommendedRenderTargetSize(uint32_t, uint32_t, uint32_t) override {}
+    int poses = 0;
+};
+static FakeHost g_host;
 static FakeInput g_input;
 static FakeProps g_props;
 static FakeLog g_log;
@@ -77,9 +94,10 @@ public:
         if (!strcmp(v, IVRDriverInput_Version)) return &g_input;
         if (!strcmp(v, IVRProperties_Version)) return &g_props;
         if (!strcmp(v, IVRDriverLog_Version)) return &g_log;
+        if (!strcmp(v, IVRServerDriverHost_Version)) return &g_host;
         // required by InitServer, never called by our driver
         static char dummy[64];
-        if (!strcmp(v, IVRServerDriverHost_Version) || !strcmp(v, IVRSettings_Version) ||
+        if (!strcmp(v, IVRSettings_Version) ||
             !strcmp(v, IVRDriverManager_Version) || !strcmp(v, IVRResources_Version)) return dummy;
         if (e) *e = VRInitError_Init_InterfaceNotFound;
         return nullptr;
@@ -184,6 +202,52 @@ int main(int argc, char** argv) {
     setcfg("stick TEST_LEFT 0 0 0.2 1 99 nan 7");
     push(0.0f, -1.0f);
     CHECK(fabsf(last(ly) + 1.0f) < 1e-5, "bad mode -> normal (%.3f)", last(ly));
+
+    // ---------- walk mode (arm swing -> left stick) ----------
+    {
+        auto host = (IVRServerDriverHost*)oculus.GetGenericInterface(IVRServerDriverHost_Version, nullptr);
+        auto pose = [&](uint32_t dev, double x, double y, double z) {
+            DriverPose_t p{};
+            p.qWorldFromDriverRotation.w = 1; p.qDriverFromHeadRotation.w = 1; p.qRotation.w = 1;
+            p.vecPosition[0] = x; p.vecPosition[1] = y; p.vecPosition[2] = z;
+            p.poseIsValid = true; p.deviceIsConnected = true; p.result = TrackingResult_Running_OK;
+            host->TrackedDevicePoseUpdated(dev, p, sizeof p);
+        };
+        setcfg("stick TEST_LEFT 0 0 0.1 1 0 0 0\nwalk 1 0 0 0 1.0 1.0");
+        push(0.0f, 0.0f);
+        LARGE_INTEGER f0, t0, tn; QueryPerformanceFrequency(&f0); QueryPerformanceCounter(&t0);
+        auto run = [&](double secs, double amp) {
+            double start = -1, maxY = 0;
+            for (;;) {
+                QueryPerformanceCounter(&tn);
+                double t = (double)(tn.QuadPart - t0.QuadPart) / f0.QuadPart;
+                if (start < 0) start = t;
+                if (t - start > secs) break;
+                double ph = t * 2 * 3.14159265 * 1.6;
+                pose(7, -0.2, 1.0 + 0.5 * amp * sin(ph), -0.2 - amp * sin(ph));
+                pose(8, 0.2, 1.0 - 0.5 * amp * sin(ph), -0.2 + amp * sin(ph));
+                pose(0, 0, 1.6, 0);
+                if (g_have[ly & 255] && last(ly) > maxY) maxY = last(ly);
+                Sleep(10);
+            }
+            return maxY;
+        };
+        int before = g_host.poses;
+        double m = run(0.6, 0);
+        CHECK(g_host.poses > before, "walk: real pose updates still reach SteamVR (%d)", g_host.poses - before);
+        CHECK(m == 0, "walk: standing still = left stick 0 (%.3f)", m);
+        run(2.0, 0.25);
+        CHECK(last(ly) > 0.4f, "walk: swinging arms pushes left stick forward (%.2f)", last(ly));
+        CHECK(fabsf(last(lx)) < 0.05f, "walk: no sideways drift (%.3f)", last(lx));
+        CHECK(sh->sticks[0].outY > 0.4f, "walk: app sees walking in shared memory (%.2f)", sh->sticks[0].outY);
+        in->UpdateScalarComponent(rx, 0.3f, 0);
+        CHECK(fabsf(last(rx) - 0.3f) < 1e-6, "walk: right stick untouched");
+        run(1.3, 0);
+        CHECK(last(ly) == 0, "walk: stop swinging = stop (%.3f)", last(ly));
+        setcfg("stick TEST_LEFT 0 0 0.1 1 0 0 0\nwalk 0 0 0 0 1.0 1.0");
+        m = run(1.0, 0.4);
+        CHECK(m == 0, "walk: off = nothing (%.3f)", m);
+    }
 
     // disable
     f = _wfopen(cfg.c_str(), L"w"); fprintf(f, "enabled 0\nstick TEST_LEFT 0.2 0 0.1 1\n"); fclose(f);

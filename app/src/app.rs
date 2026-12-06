@@ -42,6 +42,7 @@ enum Page {
     Scan,
     Results,
     Settings,
+    Walk,
 }
 
 struct Step {
@@ -151,6 +152,10 @@ impl App {
             speed: 1.0,
             last_url: None,
         };
+        // autostart must point at this (installed) exe
+        if app.cfg.autostart {
+            config::set_autostart(true);
+        }
         // keep OpenXR layer current so Meta-runtime games get the fix too
         if !vr::test_mode() && (app.vr_driver || !app.cfg.vr_fixes().is_empty()) {
             app.xr_layer = vr::xr_layer_installed() || vr::install_xr_layer().is_ok();
@@ -161,8 +166,9 @@ impl App {
 
     /// Send saved fixes to driver + pad engine.
     fn push_fixes(&mut self) {
-        if self.vr_driver || !self.cfg.vr_fixes().is_empty() {
-            let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes());
+        // always write: turning things OFF must reach driver/layer too
+        {
+            let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes(), &self.cfg.walk);
         }
         let mut s = self.engine.shared.lock().unwrap();
         s.enabled = self.cfg.enabled;
@@ -418,7 +424,7 @@ impl App {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(18.0);
-                for (p, name) in [(Page::Settings, "Settings"), (Page::Home, "Controllers")] {
+                for (p, name) in [(Page::Settings, "Settings"), (Page::Walk, "Walk mode"), (Page::Home, "Controllers")] {
                     let on = self.page == p || (p == Page::Home && matches!(self.page, Page::Scan | Page::Results));
                     if ui.add(egui::Button::selectable(on, RichText::new(name).size(14.0))).clicked() && self.scan.is_none() {
                         self.page = p;
@@ -450,7 +456,7 @@ impl App {
                 match vr::install_driver() {
                     Ok(()) => {
                         self.vr_driver = true;
-                        let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes());
+                        let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes(), &self.cfg.walk);
                         if self.steamvr_on {
                             vr::restart_steamvr();
                             self.toast("VR helper added. Restarting SteamVR...", GOOD);
@@ -782,6 +788,66 @@ impl App {
         }
     }
 
+    fn walk_page(&mut self, ui: &mut Ui) {
+        let mut w = self.cfg.walk;
+        ui.label(RichText::new("Walk mode").size(26.0).strong());
+        ui.label(
+            RichText::new("Walk in VR by swinging your arms or running in place. BubbyStick turns it into left stick movement, so it works in any game with smooth walking.")
+                .color(TEXT_DIM),
+        );
+        ui.add_space(6.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let label = if w.on { "Walk mode ON" } else { "Walk mode OFF" };
+                toggle(ui, &mut w.on, label);
+                ui.add_space(12.0);
+                ui.label(RichText::new(if w.on { "Put on your headset and try it." } else { "Turn on to start." }).color(TEXT_DIM));
+            });
+        });
+        ui.add_enabled_ui(w.on, |ui| {
+            card(ui, |ui| {
+                ui.label(RichText::new("How do you want to walk?").size(16.0).strong());
+                choice(ui, &mut w.method, &[
+                    (0, "Swing arms", "Swing your arms like jogging. Faster swing = run."),
+                    (1, "Run in place", "Jog on the spot. Your head bounce sets the speed."),
+                ]);
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("When should it work?").size(16.0).strong());
+                choice(ui, &mut w.activation, &[
+                    (0, "Always", "Just move. Punches, sword swings, ducking and two-hand moves never walk you."),
+                    (1, "Hold left grip", "Only while you hold the left grip button."),
+                    (2, "Hold right grip", "Only while you hold the right grip button."),
+                ]);
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Which way do you go?").size(16.0).strong());
+                choice(ui, &mut w.direction, &[
+                    (0, "Where you look", "You walk toward where your head faces."),
+                    (1, "Where hands point", "Look around freely while walking straight."),
+                ]);
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Speed").size(16.0).strong());
+                ui.add(egui::Slider::new(&mut w.sensitivity, 0.3..=3.0).text("Sensitivity (higher = less effort)").custom_formatter(|v, _| format!("{v:.1}x")));
+                ui.add(egui::Slider::new(&mut w.max_speed, 0.2..=1.0).text("Top speed").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                if ui.small_button("Reset to defaults").clicked() {
+                    w = crate::config::WalkSettings { on: w.on, ..Default::default() };
+                }
+            });
+        });
+        ui.label(
+            RichText::new("Works in SteamVR games and in OpenXR games on Meta's runtime. Your real left stick still works on top. The Fix ON/OFF switch turns this off too.")
+                .size(12.0)
+                .color(TEXT_DIM),
+        );
+        if w != self.cfg.walk {
+            self.cfg.walk = w;
+            self.cfg.save();
+            self.push_fixes();
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut Ui) {
         let mut changed = false;
         card(ui, |ui| {
@@ -935,6 +1001,7 @@ impl App {
                     Page::Scan => self.scan_page(ui, &devs),
                     Page::Results => self.results_page(ui),
                     Page::Settings => self.settings_page(ui),
+                    Page::Walk => self.walk_page(ui),
                 });
             });
         });
@@ -1085,6 +1152,21 @@ fn mode_picker(ui: &mut Ui, res: &ScanResult, current: Option<StickFix>) -> Opti
         }
     });
     out
+}
+
+/// Big option buttons with a short explainer under the picked one.
+fn choice(ui: &mut Ui, val: &mut u8, opts: &[(u8, &str, &str)]) {
+    ui.horizontal_wrapped(|ui| {
+        for (v, label, _) in opts {
+            let b = egui::Button::selectable(*val == *v, RichText::new(*label).size(14.5)).min_size(vec2(150.0, 34.0)).corner_radius(CornerRadius::same(10));
+            if ui.add(b).clicked() {
+                *val = *v;
+            }
+        }
+    });
+    if let Some((_, _, help)) = opts.iter().find(|o| o.0 == *val) {
+        ui.label(RichText::new(*help).size(12.5).color(ACCENT2));
+    }
 }
 
 fn grid_kv(ui: &mut Ui, rows: &[(&str, String)]) {
@@ -1395,6 +1477,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Walk mode page: toggles + choices reach driver/layer config.
+    #[test]
+    fn ui_walk_page() {
+        let _g = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("bubbystick_test4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("BUBBYSTICK_DATA", &dir) };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, false, Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        app.test_vr = Some(vec![]);
+        let mut h = Harness::builder().with_size(vec2(1000.0, 1000.0)).build_ui_state(|ui, a: &mut App| a.draw(ui), app);
+        h.run_steps(2);
+        h.get_by_label("Walk mode").click();
+        h.run_steps(2);
+        h.get_by_label("Walk mode OFF").click();
+        h.run_steps(2);
+        assert!(h.state().cfg.walk.on);
+        let cfg = || std::fs::read_to_string(dir.join("vr_fix.cfg")).unwrap_or_default();
+        assert!(cfg().contains("walk 1 0 0 0 1.00 1.00"), "{}", cfg());
+        h.get_by_label("Run in place").click();
+        h.run_steps(2);
+        h.get_by_label("Hold left grip").click();
+        h.run_steps(2);
+        h.get_by_label("Where hands point").click();
+        h.run_steps(2);
+        assert!(cfg().contains("walk 1 1 1 1 1.00 1.00"), "{}", cfg());
+        h.get_by_label_contains("Jog on the spot");
+        assert_eq!(Config::load().walk.method, 1, "saved to config.json");
+        h.get_by_label("Reset to defaults").click();
+        h.run_steps(2);
+        assert!(cfg().contains("walk 1 0 0 0 1.00 1.00"), "{}", cfg());
+        // master switch off -> driver/layer see enabled 0 (walk stops too)
+        h.get_by_label("Fix ON").click();
+        h.run_steps(2);
+        assert!(cfg().contains("enabled 0"));
+        h.get_by_label("Walk mode ON").click();
+        h.run_steps(2);
+        assert!(cfg().contains("walk 0 "), "{}", cfg());
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Renders every page to docs/screenshots (run: cargo test ui_screenshots -- --ignored)
     #[test]
     #[ignore]
@@ -1493,6 +1618,11 @@ mod tests {
         h.get_by_label_contains("Left controller").click();
         run(&mut h, 10, &mut f);
         shot(&mut h, "9_settings_rescue");
+        h.get_by_label("Walk mode").click();
+        run(&mut h, 3, &mut f);
+        h.get_by_label("Walk mode OFF").click();
+        run(&mut h, 10, &mut f);
+        shot(&mut h, "10_walk_mode");
         drop(h);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include "openvr_driver.h"
 #include "fix_common.h"
+#include "walk_common.h"
 
 using namespace vr;
 
@@ -57,6 +58,7 @@ struct CfgEntry { char serial[48]; StickFix fix; };
 static CfgEntry g_cfg[8];
 static int g_cfgCount = 0;
 static bool g_enabled = true;
+static WalkCfg g_walk;
 static wchar_t g_cfgPath[MAX_PATH] = {};
 static FILETIME g_cfgTime = {};
 static ULONGLONG g_nextCfgCheck = 0;
@@ -79,14 +81,16 @@ static void ApplyCfgToStick(Stick& s, int idx) {
 // format:  enabled 1
 //          stick <serial> <cx> <cy> <deadzone> <outer> [<mode> <angle> <width>]
 static void LoadConfig() {
-    g_cfgCount = 0; g_enabled = true;
+    g_cfgCount = 0; g_enabled = true; g_walk = WalkCfg{};
     FILE* f = _wfopen(g_cfgPath, L"r");
     if (!f) return;
     char line[256];
     while (fgets(line, sizeof line, f)) {
         int en;
         CfgEntry e{};
+        WalkCfg w;
         if (sscanf(line, "enabled %d", &en) == 1) g_enabled = en != 0;
+        else if (ParseWalk(line, w)) g_walk = w;
         else if (g_cfgCount < 8 &&
                  sscanf(line, "stick %47s %f %f %f %f %d %f %f", e.serial, &e.fix.cx, &e.fix.cy, &e.fix.dz, &e.fix.outer,
                         &e.fix.mode, &e.fix.angle, &e.fix.width) >= 5) {
@@ -124,6 +128,30 @@ static void FillInfo(Stick& s, int idx) {
     s.haveInfo = true;
     ApplyCfgToStick(s, idx);
     Log("BubbyStick: found stick %s (%s) role %d", ss.serial, ss.model, ss.role);
+}
+
+// ---------- walk mode state ----------
+static Walker g_walker;
+static WalkInput g_wi;
+static bool g_haveHand[2] = {};
+static int g_devRole[64] = {};      // 0 unknown, 1 left, 2 right, -1 other
+static float g_walkX = 0, g_walkY = 0;
+static IVRDriverInput* g_inputSelf = nullptr;
+struct GripComp { PropertyContainerHandle_t c; VRInputComponentHandle_t h; };
+static GripComp g_grips[8];
+static int g_gripCount = 0;
+static float g_gripVal[2] = {};
+
+static int RoleOfContainer(PropertyContainerHandle_t c) {
+    for (uint32_t i = 0; i < g_stickCount; i++)
+        if (g_sticks[i].container == c && g_shared) return g_shared->sticks[i].role;
+    return 0;
+}
+
+static double NowSec() {
+    static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)f.QuadPart;
 }
 
 // ---------- hooks ----------
@@ -182,6 +210,10 @@ static EVRInputError HookCreateScalar(IVRDriverInput* self, PropertyContainerHan
             if (axis == 'x') g_sticks[idx].hx = *h; else g_sticks[idx].hy = *h;
         }
         ReleaseSRWLockExclusive(&g_lock);
+    } else if (r == VRInputError_None && h && name && strstr(name, "/input/grip/value") && g_gripCount < 8) {
+        AcquireSRWLockExclusive(&g_lock);
+        g_grips[g_gripCount++] = {c, *h};
+        ReleaseSRWLockExclusive(&g_lock);
     }
     return r;
 }
@@ -195,7 +227,15 @@ static EVRInputError HookUpdateScalar(IVRDriverInput* self, VRInputComponentHand
         if (g_sticks[i].hx == comp) { idx = (int)i; isX = true; break; }
         if (g_sticks[i].hy == comp) { idx = (int)i; break; }
     }
-    if (idx < 0) { ReleaseSRWLockExclusive(&g_lock); return hk->update(self, comp, v, tOff); }
+    if (idx < 0) {
+        for (int i = 0; i < g_gripCount; i++)
+            if (g_grips[i].h == comp) {
+                int role = RoleOfContainer(g_grips[i].c);
+                if (role == 1 || role == 2) g_gripVal[role - 1] = v;
+            }
+        ReleaseSRWLockExclusive(&g_lock);
+        return hk->update(self, comp, v, tOff);
+    }
 
     MaybeReloadConfig();
     Stick& s = g_sticks[idx];
@@ -203,6 +243,8 @@ static EVRInputError HookUpdateScalar(IVRDriverInput* self, VRInputComponentHand
     if (isX) s.rx = v; else s.ry = v;
     float ox, oy;
     Correct(s.fix, s.rx, s.ry, ox, oy);
+    bool walkStick = g_walk.on && g_shared->sticks[idx].role == 1;
+    if (walkStick) { AddWalk(ox, oy, g_walkX, g_walkY); g_inputSelf = self; }
     SharedStick& ss = g_shared->sticks[idx];
     ss.rawX = s.rx; ss.rawY = s.ry; ss.outX = ox; ss.outY = oy; ss.updates++;
     g_shared->heartbeat++;
@@ -210,7 +252,7 @@ static EVRInputError HookUpdateScalar(IVRDriverInput* self, VRInputComponentHand
     VRInputComponentHandle_t other = isX ? s.hy : s.hx;
     float mine = isX ? ox : oy, theirs = isX ? oy : ox;
     float& lastOther = isX ? s.sy : s.sx;
-    bool sendOther = s.fix.on && other && theirs != lastOther;
+    bool sendOther = (s.fix.on || walkStick) && other && theirs != lastOther;
     if (isX) s.sx = ox; else s.sy = oy;
     if (sendOther) lastOther = theirs;
     ReleaseSRWLockExclusive(&g_lock);
@@ -218,6 +260,85 @@ static EVRInputError HookUpdateScalar(IVRDriverInput* self, VRInputComponentHand
     EVRInputError r = hk->update(self, comp, mine, tOff);
     if (sendOther) hk->update(self, other, theirs, tOff);
     return r;
+}
+
+// ---------- walk mode: watch head + hand poses ----------
+typedef void (*PoseUpdatedFn)(IVRServerDriverHost*, uint32_t, const DriverPose_t&, uint32_t);
+static void** g_hostVtbl = nullptr;
+static PoseUpdatedFn g_origPose = nullptr;
+
+static V3 Rot(const HmdQuaternion_t& q, double x, double y, double z) {
+    // v' = q v q*
+    double tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
+    return {(float)(x + q.w * tx + (q.y * tz - q.z * ty)), (float)(y + q.w * ty + (q.z * tx - q.x * tz)), (float)(z + q.w * tz + (q.x * ty - q.y * tx))};
+}
+static Quat Mul(const HmdQuaternion_t& a, const HmdQuaternion_t& b) {
+    return {(float)(a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z), (float)(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y),
+            (float)(a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x), (float)(a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w)};
+}
+
+static void HookPoseUpdated(IVRServerDriverHost* self, uint32_t dev, const DriverPose_t& pose, uint32_t size) {
+    g_origPose(self, dev, pose, size); // game gets pose first, no added latency
+    if (dev >= 64 || size < sizeof(DriverPose_t)) return;
+    VRInputComponentHandle_t sendH[2] = {0, 0};
+    float sendV[2] = {0, 0};
+    IVRDriverInput* in = nullptr;
+    AcquireSRWLockExclusive(&g_lock);
+    MaybeReloadConfig();
+    if (!g_walk.on || !g_enabled) {
+        if (g_walkX != 0 || g_walkY != 0) { g_walkX = g_walkY = 0; g_walker.Reset(); }
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
+    }
+    int role = dev == k_unTrackedDeviceIndex_Hmd ? 3 : g_devRole[dev];
+    if (role == 0 && VRProperties()) {
+        PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(dev);
+        ETrackedPropertyError e = TrackedProp_Success;
+        int32_t r = VRProperties()->GetInt32Property(c, Prop_ControllerRoleHint_Int32, &e);
+        if (e == TrackedProp_Success) role = g_devRole[dev] = (r == 1 || r == 2) ? r : -1;
+    }
+    bool ok = pose.poseIsValid && pose.deviceIsConnected;
+    V3 p = Rot(pose.qWorldFromDriverRotation, pose.vecPosition[0], pose.vecPosition[1], pose.vecPosition[2]);
+    p.x += (float)pose.vecWorldFromDriverTranslation[0]; p.y += (float)pose.vecWorldFromDriverTranslation[1]; p.z += (float)pose.vecWorldFromDriverTranslation[2];
+    Quat q = Mul(pose.qWorldFromDriverRotation, pose.qRotation);
+    if (role == 1 || role == 2) {
+        g_haveHand[role - 1] = ok;
+        g_wi.hand[role - 1] = p; g_wi.handRot[role - 1] = q;
+    } else if (role == 3) {
+        g_wi.haveHead = ok; g_wi.head = p; g_wi.headRot = q;
+        g_wi.haveHands = g_haveHand[0] && g_haveHand[1];
+        g_wi.grip[0] = g_gripVal[0]; g_wi.grip[1] = g_gripVal[1];
+        g_wi.t = NowSec();
+        float wx, wy;
+        g_walker.Update(g_walk, g_wi, wx, wy);
+        if (wx != g_walkX || wy != g_walkY) {
+            g_walkX = wx; g_walkY = wy;
+            // push new left stick value even if real stick is not moving
+            for (uint32_t i = 0; i < g_stickCount && g_inputSelf; i++) {
+                if (g_shared->sticks[i].role != 1) continue;
+                Stick& s = g_sticks[i];
+                float ox, oy;
+                Correct(s.fix, s.rx, s.ry, ox, oy);
+                AddWalk(ox, oy, wx, wy);
+                if (s.hx && ox != s.sx) { sendH[0] = s.hx; sendV[0] = ox; s.sx = ox; }
+                if (s.hy && oy != s.sy) { sendH[1] = s.hy; sendV[1] = oy; s.sy = oy; }
+                g_shared->sticks[i].outX = ox; g_shared->sticks[i].outY = oy;
+                in = g_inputSelf;
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (in) {
+        InputHook* hk = FindHook(in);
+        for (int k = 0; k < 2 && hk; k++) if (sendH[k]) hk->update(in, sendH[k], sendV[k], 0);
+    }
+}
+
+static void HookHost(IVRServerDriverHost* h) {
+    if (!h || g_hostVtbl) return;
+    void** vt = *(void***)h;
+    if (PatchSlot(vt, 1, (void*)&HookPoseUpdated, (void**)&g_origPose)) { g_hostVtbl = vt; Log("BubbyStick: walk mode ready"); }
 }
 
 static void HookInput(IVRDriverInput* in) {
@@ -235,6 +356,7 @@ static void HookInput(IVRDriverInput* in) {
 static void* HookGetIface(IVRDriverContext* self, const char* ver, EVRInitError* err) {
     void* p = g_origGetIface(self, ver, err);
     if (p && ver && strncmp(ver, "IVRDriverInput_", 15) == 0) HookInput((IVRDriverInput*)p);
+    if (p && ver && strcmp(ver, "IVRServerDriverHost_006") == 0) HookHost((IVRServerDriverHost*)p);
     return p;
 }
 
@@ -245,6 +367,7 @@ static void UnhookAll() {
     }
     g_inputHookCount = 0;
     if (g_ctxVtbl) { PatchSlot(g_ctxVtbl, 0, (void*)g_origGetIface, nullptr); g_ctxVtbl = nullptr; }
+    if (g_hostVtbl) { PatchSlot(g_hostVtbl, 1, (void*)g_origPose, nullptr); g_hostVtbl = nullptr; }
 }
 
 // ---------- provider ----------
@@ -270,6 +393,7 @@ public:
         g_ctxVtbl = *(void***)ctx;
         PatchSlot(g_ctxVtbl, 0, (void*)&HookGetIface, (void**)&g_origGetIface);
         HookInput(VRDriverInput());
+        HookHost(VRServerDriverHost());
         Log("BubbyStick driver ready");
         return VRInitError_None;
     }

@@ -5,6 +5,7 @@ mod app;
 mod config;
 mod draw;
 mod fix;
+mod install;
 mod pads;
 mod vr;
 
@@ -37,15 +38,48 @@ fn show_window() {
     }
 }
 
+fn message(text: &str, warn: bool) {
+    let (t, c) = (wide(text), wide(TITLE));
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), if warn { MB_ICONWARNING } else { MB_ICONINFORMATION }) };
+}
+
 fn main() -> eframe::Result<()> {
     let start_hidden = std::env::args().any(|a| a == "--tray");
+
+    if std::env::args().any(|a| a == "--uninstall") {
+        // close running copy first (it holds files)
+        let msg = install::uninstall();
+        message(&msg, false);
+        install::delete_app_folder_after_exit();
+        return Ok(());
+    }
+
+    // downloaded exe: install as a normal app, then run the installed copy
+    #[cfg(not(debug_assertions))]
+    if !vr::test_mode() && std::env::var_os("BUBBYSTICK_NO_INSTALL").is_none() && !install::is_installed_copy() {
+        match install::install() {
+            Ok(install::Outcome::Installed(exe)) => {
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                if std::process::Command::new(&exe).args(&args).spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+            Ok(install::Outcome::Busy) => {
+                message("BubbyStick is already running (check the tray near the clock).\n\nQuit it there (right-click > Quit), then open this file again to update.", true);
+                show_window();
+                return Ok(());
+            }
+            Err(_) => {} // can't install: just run from here
+        }
+    }
 
     // headless commands (scripts / support): exit code 0 = ok
     if let Some(cmd) = std::env::args().nth(1).filter(|a| a.starts_with("--") && a != "--tray") {
         let r = match cmd.as_str() {
+            "--uninstall" => Ok(()),
             "--install-vr" => vr::install_driver(),
             "--uninstall-vr" => vr::uninstall_driver(),
-            _ => Err(format!("unknown option {cmd}. Options: --tray --install-vr --uninstall-vr")),
+            _ => Err(format!("unknown option {cmd}. Options: --tray --install-vr --uninstall-vr --uninstall")),
         };
         if let Err(e) = &r {
             eprintln!("{e}");

@@ -15,6 +15,41 @@ pub struct SavedFix {
     pub hidden: Vec<String>,
 }
 
+/// Walk mode: arm swing / run in place -> left stick. Mirrors driver walk_common.h.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalkSettings {
+    pub on: bool,
+    /// 0 swing arms, 1 run in place
+    pub method: u8,
+    /// 0 always (gesture), 1 hold left grip, 2 hold right grip
+    pub activation: u8,
+    /// 0 where you look, 1 where hands point
+    pub direction: u8,
+    pub sensitivity: f32,
+    pub max_speed: f32,
+}
+
+impl Default for WalkSettings {
+    fn default() -> Self {
+        Self { on: false, method: 0, activation: 0, direction: 0, sensitivity: 1.0, max_speed: 1.0 }
+    }
+}
+
+impl WalkSettings {
+    /// Line for vr_fix.cfg (driver + OpenXR layer read it).
+    pub fn line(&self) -> String {
+        format!(
+            "walk {} {} {} {} {:.2} {:.2}\n",
+            self.on as i32,
+            self.method.min(1),
+            self.activation.min(2),
+            self.direction.min(1),
+            self.sensitivity.clamp(0.3, 3.0),
+            self.max_speed.clamp(0.2, 1.0)
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub enabled: bool,
@@ -22,11 +57,13 @@ pub struct Config {
     pub autostart: bool,
     /// stick id -> fix. ids: "vr:<serial>", "pad:<key>:L"
     pub fixes: BTreeMap<String, SavedFix>,
+    #[serde(default)]
+    pub walk: WalkSettings,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enabled: true, close_to_tray: true, autostart: false, fixes: BTreeMap::new() }
+        Self { enabled: true, close_to_tray: true, autostart: false, fixes: BTreeMap::new(), walk: WalkSettings::default() }
     }
 }
 

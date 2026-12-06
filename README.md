@@ -24,6 +24,7 @@ The Rift S has no deadzone setting, so a worn thumbstick keeps walking or turnin
 - 📊 **Shows how much drift it fixed** as a percentage, with a rating for each stick
 - 🔧 **Fixes it automatically**, and you can fine-tune with sliders if you want
 - 🛟 **Rescue mode for badly worn sticks**: blocks the directions the drift pulls toward, or locks the stick to forward only or turn only, so a dead stick is still usable
+- 🏃 **Walk mode**: walk in VR by swinging your arms or running in place. Punches, sword swings and ducking never move you
 - 🛑 **Tells you when a stick is too worn** to fix, with a **Find Parts Online** button
 - ♻️ **One-click revert** that puts everything back to stock
 - 🪶 Written in Rust: one ~16 MB exe that uses little CPU
@@ -46,7 +47,7 @@ The VR add-on doesn't touch game files, so it's safe with anti-cheat. It never a
 
 ## Install & use
 
-1. Download `BubbyStick.exe` from [Releases](../../releases) and run it.
+1. Download `BubbyStick.exe` from [Releases](../../releases) and run it. It installs itself like a normal app (Start menu, Desktop icon, and **Settings → Apps** with Uninstall). No admin needed.
 2. **VR:** install [SteamVR](https://store.steampowered.com/app/250820/SteamVR/) and run it once. In BubbyStick, click **Set up VR**; SteamVR restarts and your controllers appear.
 3. **Normal pads:** install [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) and [HidHide](https://github.com/nefarius/HidHide/releases) (both free).
 4. Click **Scan drift** and follow the steps. Good fixes apply as soon as the scan finishes.
@@ -80,6 +81,21 @@ Some sticks drift so badly that a normal deadzone would have to cover most of th
 The orange shape on the 3D stick shows where the stick does nothing.
 
 <p align="center"><img src="docs/screenshots/7_rescue_results.png" width="600" alt="Rescue mode results"></p>
+
+## Walk mode
+
+Turn arm swinging or jogging on the spot into left-stick movement, in any game with smooth walking.
+
+| Setting | Options |
+|---|---|
+| How | **Swing arms** (faster swing = run) or **Run in place** (head bounce sets speed) |
+| When | **Always** (gesture), or only while holding the **left/right grip** |
+| Direction | **Where you look** or **where your hands point** |
+| Speed | Sensitivity and top speed sliders |
+
+It only reacts to a real walking rhythm: one-arm swings, punches, two-handed moves, ducking and tracking glitches don't move you. Your real left stick still works on top. It runs inside the SteamVR add-on and the OpenXR layer, so it costs almost nothing.
+
+<p align="center"><img src="docs/screenshots/10_walk_mode.png" width="600" alt="Walk mode"></p>
 
 ## Limits
 

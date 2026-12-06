@@ -250,7 +250,7 @@ pub fn uninstall_driver() -> Result<(), String> {
 }
 
 /// Write fixes for driver. Driver picks it up within ~1s.
-pub fn write_config(enabled: bool, fixes: &[(String, StickFix)], hands: &[(i32, StickFix)]) -> Result<(), String> {
+pub fn write_config(enabled: bool, fixes: &[(String, StickFix)], hands: &[(i32, StickFix)], walk: &crate::config::WalkSettings) -> Result<(), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut s = format!("enabled {}\n", enabled as i32);
@@ -270,6 +270,7 @@ pub fn write_config(enabled: bool, fixes: &[(String, StickFix)], hands: &[(i32, 
             f.cx, f.cy, f.deadzone, f.outer, f.mode.code(), f.angle, f.width
         ));
     }
+    s.push_str(&walk.line());
     let tmp = dir.join("vr_fix.cfg.tmp");
     std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dir.join("vr_fix.cfg")).map_err(|e| e.to_string())

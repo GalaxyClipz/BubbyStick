@@ -6,6 +6,7 @@ $secs = $Minutes * 60 + 30
 Get-Process bubbystick, fake_steamvr -ErrorAction SilentlyContinue | Stop-Process -Force
 $fake = Start-Process "$root\driver\obj\fake_steamvr.exe" -ArgumentList "`"$root\driver\00bubbystick\bin\win64\driver_00bubbystick.dll`" $secs" -PassThru -WindowStyle Hidden
 Start-Sleep 2
+$env:BUBBYSTICK_NO_INSTALL = "1"   # do not self-install the test build
 $app = Start-Process "$root\app\target\release\bubbystick.exe" -PassThru
 Start-Sleep 5
 "time   app_MB  app_handles  app_threads  driver_host_MB"
