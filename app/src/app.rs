@@ -2,7 +2,7 @@
 
 use crate::config::{self, Config, SavedFix};
 use crate::draw::{self, ACCENT, ACCENT2, BAD, BG, CARD, CARD_HI, GOOD, TEXT_DIM, WARN};
-use crate::fix::{self, Phase, Rating, Samples, ScanResult, StickFix};
+use crate::fix::{self, Hand, Mode, Phase, Rating, Samples, ScanResult, StickFix};
 use crate::pads::{self, Engine};
 use crate::vr::{self, VrLink, VrStick};
 use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Ui};
@@ -72,6 +72,8 @@ pub struct ScanOutcome {
     pub model: String,
     /// false = worn stick, waiting for "Apply anyway"
     pub applied: bool,
+    /// fix in use (normal or rescue mode)
+    pub chosen: StickFix,
     pub name: String,
     pub result: ScanResult,
 }
@@ -82,6 +84,8 @@ pub struct App {
     vr: Option<VrLink>,
     vr_sticks: Vec<VrStick>,
     vr_driver: bool,
+    /// installed SteamVR add-on older than this app
+    vr_outdated: bool,
     steamvr_dir: bool,
     steamvr_on: bool,
     last_slow_check: Instant,
@@ -123,6 +127,7 @@ impl App {
             vr: None,
             vr_sticks: vec![],
             vr_driver: vr::driver_installed(),
+            vr_outdated: vr::driver_outdated(),
             steamvr_dir: vr::steamvr_dir().is_some(),
             steamvr_on: false,
             last_slow_check: Instant::now() - Duration::from_secs(60),
@@ -185,6 +190,7 @@ impl App {
             self.steamvr_on = vr::steamvr_running();
             self.steamvr_dir = vr::steamvr_dir().is_some();
             self.vr_driver = vr::driver_installed();
+            self.vr_outdated = self.vr_driver && vr::driver_outdated();
             if self.vr.is_none() {
                 self.vr = VrLink::open();
             }
@@ -303,10 +309,12 @@ impl App {
         let mut hide_err = None;
         let mut any_pad_fix = false;
         for s in &scan.device.sticks {
-            let res = fix::analyze(scan.samples.get(&s.id).unwrap_or(&Samples::default()));
-            // worn stick: big deadzone can make stick feel dead, so user decides
-            let apply = res.rating != Rating::Unfixable;
-            if !apply || res.rating == Rating::NoDrift || res.fix == StickFix::default() {
+            let res = fix::analyze(scan.samples.get(&s.id).unwrap_or(&Samples::default()), Hand::from_name(&s.name));
+            // worn stick: use best rescue mode if one blocks the drift,
+            // else big deadzone could make stick feel dead, so user decides
+            let chosen = recommended(&res);
+            let apply = res.rating != Rating::Unfixable || chosen.mode != Mode::Normal;
+            if !apply || res.rating == Rating::NoDrift || chosen == StickFix::default() {
                 if let Some(old) = self.cfg.fixes.remove(&s.id) {
                     pads::unhide(&old.hidden);
                 }
@@ -315,7 +323,7 @@ impl App {
                 let hidden = self.cfg.fixes.get(&s.id).map(|f| f.hidden.clone()).unwrap_or_default();
                 self.cfg.fixes.insert(
                     s.id.clone(),
-                    SavedFix { name: format!("{} - {}", scan.device.title, s.name), model: scan.device.model.clone(), fix: res.fix, result: res.clone(), hidden },
+                    SavedFix { name: format!("{} - {}", scan.device.title, s.name), model: scan.device.model.clone(), fix: chosen, result: res.clone(), hidden },
                 );
             }
             let applied = apply && res.rating != Rating::NoDrift;
@@ -324,6 +332,7 @@ impl App {
                 full_name: format!("{} - {}", scan.device.title, s.name),
                 model: scan.device.model.clone(),
                 applied,
+                chosen,
                 name: s.name.clone(),
                 result: res,
             });
@@ -442,6 +451,24 @@ impl App {
                     Err(e) => self.toast(e, BAD),
                 }
             }
+        } else if self.vr_outdated {
+            let mut clicked = false;
+            banner(ui, ACCENT2, "Update VR fix", "This BubbyStick has new features (like Rescue mode). Update the SteamVR helper. SteamVR restarts if open.", Some(|ui: &mut Ui| {
+                clicked = ui.add(primary("Update")).clicked();
+            }));
+            if clicked {
+                let was_on = self.steamvr_on;
+                match vr::install_driver() {
+                    Ok(()) => {
+                        self.vr_outdated = false;
+                        if was_on {
+                            vr::restart_steamvr();
+                        }
+                        self.toast("VR helper updated.", GOOD);
+                    }
+                    Err(e) => self.toast(e, BAD),
+                }
+            }
         } else if !self.steamvr_on {
             let mut clicked = false;
             banner(ui, TEXT_DIM, "SteamVR is off", "Start SteamVR to see your VR controllers. Saved VR fixes still work without this app.", Some(|ui: &mut Ui| {
@@ -450,7 +477,7 @@ impl App {
             if clicked {
                 let _ = open::that("steam://run/250820");
             }
-        } else if self.vr.is_none() || (self.vr_sticks.is_empty() && self.vr.is_some()) {
+        } else if self.vr_sticks.is_empty() {
             let mut clicked = false;
             banner(ui, TEXT_DIM, "Waiting for VR controllers", "Wake controllers (press a button). Just set up? Restart SteamVR once.", Some(|ui: &mut Ui| {
                 clicked = ui.add(secondary("Restart SteamVR")).clicked();
@@ -514,12 +541,17 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(&s.name).strong());
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| match self.cfg.fixes.get(&s.id) {
+                                        Some(f) if f.fix.mode != Mode::Normal => draw::pill(ui, "rescue", ACCENT2),
                                         Some(f) if f.result.rating == Rating::Unfixable => draw::pill(ui, "worn", BAD),
                                         Some(f) => draw::pill(ui, &format!("fixed {:.0}%", f.result.percent_fixed), GOOD),
                                         None => draw::pill(ui, "stock", TEXT_DIM),
                                     });
                                 });
                                 draw::stick(ui, 200.0, s.raw, out, fix, &trail);
+                                if let Some(f) = self.cfg.fixes.get(&s.id).filter(|f| f.fix.mode != Mode::Normal) {
+                                    ui.label(RichText::new(format!("Rescue mode: {}", f.fix.mode.label())).size(12.0).color(ACCENT2))
+                                        .on_hover_text(f.fix.mode.blurb());
+                                }
                                 ui.label(RichText::new(format!("raw  {:+.2} {:+.2}", s.raw.0, s.raw.1)).monospace().size(11.0).color(BAD));
                                 ui.label(RichText::new(format!("game {:+.2} {:+.2}", out.0, out.1)).monospace().size(11.0).color(GOOD));
                                 if self.cfg.fixes.get(&s.id).is_some_and(|f| f.result.rating == Rating::Unfixable) && ui.small_button("Find parts online").clicked() {
@@ -629,43 +661,76 @@ impl App {
         let mut back = false;
         let mut parts = false;
         let any_bad = self.results.iter().any(|r| r.result.rating == Rating::Unfixable);
-        let mut apply_anyway: Option<usize> = None;
+        let any_rescue = self.results.iter().any(|r| r.applied && r.chosen.mode != Mode::Normal);
+        // (index, fix) user picked: normal, a rescue mode, or "apply anyway"
+        let mut pick: Option<(usize, StickFix)> = None;
         ui.label(RichText::new("Scan done").size(26.0).strong());
-        ui.label(RichText::new("Good fixes are applied already. Try them in a game. You can rescan or remove any time.").color(TEXT_DIM));
+        ui.label(RichText::new("Fixes are applied already. Try them in a game. You can rescan or remove any time.").color(TEXT_DIM));
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for (idx, r) in self.results.iter().enumerate() {
                 let res = &r.result;
-                let col = match res.rating {
-                    Rating::NoDrift | Rating::Great => GOOD,
-                    Rating::Good => ACCENT2,
-                    Rating::Tradeoff => WARN,
-                    Rating::Unfixable => BAD,
+                let rescue_on = r.applied && r.chosen.mode != Mode::Normal;
+                let col = if rescue_on {
+                    ACCENT2
+                } else {
+                    match res.rating {
+                        Rating::NoDrift | Rating::Great => GOOD,
+                        Rating::Good => ACCENT2,
+                        Rating::Tradeoff => WARN,
+                        Rating::Unfixable => BAD,
+                    }
                 };
                 card(ui, |ui| {
                     ui.set_width(300.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new(&r.name).size(16.0).strong());
-                        let (big, small) = if res.rating == Rating::NoDrift {
-                            ("OK".to_string(), "no drift found".to_string())
+                        let opt = res.rescue.iter().find(|o| o.fix.mode == r.chosen.mode && rescue_on);
+                        let (frac, big, small) = if res.rating == Rating::NoDrift {
+                            (1.0, "OK".to_string(), "no drift found".to_string())
+                        } else if let Some(o) = opt {
+                            (o.blocked / 100.0, format!("{:.0}%", o.blocked), "of drift blocked".to_string())
                         } else {
-                            (format!("{:.0}%", res.percent_fixed), "of drift fixed".to_string())
+                            (res.percent_fixed / 100.0, format!("{:.0}%", res.percent_fixed), "of drift fixed".to_string())
                         };
-                        draw::ring(ui, 170.0, if res.rating == Rating::NoDrift { 1.0 } else { res.percent_fixed / 100.0 }, col, &big, &small);
-                        draw::pill(ui, if res.rating == Rating::Unfixable && !r.applied { "Too worn - not applied" } else { res.rating.label() }, col);
+                        draw::ring(ui, 170.0, frac, col, &big, &small);
+                        let pill = if rescue_on {
+                            format!("Rescue mode: {}", r.chosen.mode.label())
+                        } else if res.rating == Rating::Unfixable && !r.applied {
+                            "Too worn - not applied".into()
+                        } else {
+                            res.rating.label().into()
+                        };
+                        draw::pill(ui, &pill, col);
                         ui.add_space(4.0);
-                        ui.label(RichText::new(&res.note).size(12.5));
+                        if rescue_on {
+                            ui.label(RichText::new("Too worn for a normal fix, so Rescue mode is on.").size(12.5));
+                            ui.label(RichText::new(r.chosen.mode.blurb()).size(12.5).color(ACCENT2));
+                        } else {
+                            ui.label(RichText::new(&res.note).size(12.5));
+                        }
                         ui.add_space(4.0);
-                        grid_kv(ui, &[
+                        let mut rows = vec![
                             ("Drift at rest", format!("{:.0}%", res.drift * 100.0)),
-                            ("Deadzone used", format!("{:.0}%", res.fix.deadzone * 100.0)),
-                            ("Full reach", if res.full_range { "yes".into() } else { "no".into() }),
-                        ]);
+                            ("Deadzone used", format!("{:.0}%", r.chosen.deadzone * 100.0)),
+                        ];
+                        match opt {
+                            Some(o) => rows.push(("Directions kept", format!("{:.0}%", o.keeps))),
+                            None => rows.push(("Full reach", if res.full_range { "yes".into() } else { "no".into() })),
+                        }
+                        grid_kv(ui, &rows);
+                        if !res.rescue.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(if rescue_on { "Other modes:" } else { "Still drifting? Try Rescue mode:" }).size(12.0).color(TEXT_DIM));
+                            if let Some(f) = mode_picker(ui, res, if r.applied { Some(r.chosen) } else { None }) {
+                                pick = Some((idx, f));
+                            }
+                        }
                         if res.rating == Rating::Unfixable && !r.applied {
                             ui.add_space(4.0);
                             ui.label(RichText::new(format!("Not applied: it needs a {:.0}% deadzone, stick may feel dead.", res.fix.deadzone * 100.0)).size(12.0).color(WARN));
-                            if ui.add(secondary("Apply anyway")).clicked() {
-                                apply_anyway = Some(idx);
+                            if res.rescue.is_empty() && ui.add(secondary("Apply anyway")).clicked() {
+                                pick = Some((idx, res.fix));
                             }
                         }
                     });
@@ -674,7 +739,12 @@ impl App {
         });
         if any_bad {
             ui.add_space(6.0);
-            banner(ui, BAD, "Time for new sticks", "Software fixed what it could. For a real fix, replace the thumbstick module or controller.", Some(|ui: &mut Ui| {
+            let body = if any_rescue {
+                "Rescue mode keeps you playing for now. For a real fix, replace the thumbstick module or controller."
+            } else {
+                "Software fixed what it could. For a real fix, replace the thumbstick module or controller."
+            };
+            banner(ui, BAD, "Time for new sticks", body, Some(|ui: &mut Ui| {
                 parts = ui.add(primary("Find Parts Online")).clicked();
             }));
         }
@@ -685,16 +755,17 @@ impl App {
         if parts {
             self.open_url(parts_query(&self.results_model));
         }
-        if let Some(i) = apply_anyway {
+        if let Some((i, f)) = pick {
             let r = &mut self.results[i];
             r.applied = true;
-            self.cfg.fixes.insert(
-                r.id.clone(),
-                SavedFix { name: r.full_name.clone(), model: r.model.clone(), fix: r.result.fix, result: r.result.clone(), hidden: vec![] },
-            );
+            r.chosen = f;
+            let hidden = self.cfg.fixes.get(&r.id).map(|x| x.hidden.clone()).unwrap_or_default();
+            self.cfg.fixes.insert(r.id.clone(), SavedFix { name: r.full_name.clone(), model: r.model.clone(), fix: f, result: r.result.clone(), hidden });
+            let worn_normal = f.mode == Mode::Normal && r.result.rating == Rating::Unfixable;
             self.cfg.save();
             self.push_fixes();
-            self.toast("Best-effort fix applied.", WARN);
+            let msg = if f.mode == Mode::Normal { "Normal fix applied.".to_string() } else { format!("Rescue mode: {}.", f.mode.label()) };
+            self.toast(msg, if worn_normal { WARN } else { GOOD });
         }
         if back {
             self.page = Page::Home;
@@ -729,19 +800,38 @@ impl App {
             let mut remove = None;
             for (id, f) in self.cfg.fixes.iter_mut() {
                 egui::CollapsingHeader::new(RichText::new(&f.name).strong()).id_salt(id).show(ui, |ui| {
+                    if !f.result.rescue.is_empty() {
+                        ui.label(RichText::new("Mode").size(12.0).color(TEXT_DIM));
+                        if let Some(nf) = mode_picker(ui, &f.result, Some(f.fix)) {
+                            f.fix = nf;
+                            changed = true;
+                        }
+                        ui.label(RichText::new(f.fix.mode.blurb()).size(12.0).color(ACCENT2));
+                    }
                     let mut fx = f.fix;
                     let mut c = false;
-                    c |= ui.add(egui::Slider::new(&mut fx.deadzone, 0.0..=0.6).text("Deadzone").custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
-                    c |= ui.add(egui::Slider::new(&mut fx.outer, 0.5..=1.0).text("Full push at").custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
-                    c |= ui.add(egui::Slider::new(&mut fx.cx, -0.6..=0.6).text("Center X")).changed();
-                    c |= ui.add(egui::Slider::new(&mut fx.cy, -0.6..=0.6).text("Center Y")).changed();
+                    c |= ui.add(egui::Slider::new(&mut fx.deadzone, 0.0..=0.8).text("Deadzone").custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
+                    if fx.mode != Mode::PushToGo {
+                        c |= ui.add(egui::Slider::new(&mut fx.outer, 0.5..=1.0).text("Full push at").custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
+                    }
+                    if fx.mode == Mode::BlockDrift {
+                        let mut deg = fx.width.to_degrees() * 2.0;
+                        if ui.add(egui::Slider::new(&mut deg, 30.0..=180.0).text("Blocked slice").custom_formatter(|v, _| format!("{v:.0}°"))).changed() {
+                            fx.width = (deg / 2.0).to_radians();
+                            c = true;
+                        }
+                    }
+                    if fx.mode == Mode::Normal {
+                        c |= ui.add(egui::Slider::new(&mut fx.cx, -0.6..=0.6).text("Center X")).changed();
+                        c |= ui.add(egui::Slider::new(&mut fx.cy, -0.6..=0.6).text("Center Y")).changed();
+                    }
                     if c {
                         f.fix = fx.sane();
                         changed = true;
                     }
                     ui.horizontal(|ui| {
                         if ui.small_button("Reset to scan").clicked() {
-                            f.fix = f.result.fix;
+                            f.fix = recommended(&f.result);
                             changed = true;
                         }
                         if ui.small_button("Remove fix").clicked() {
@@ -962,6 +1052,30 @@ fn danger(t: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(t.to_string()).strong().color(Color32::WHITE)).fill(Color32::from_rgb(170, 50, 75)).corner_radius(CornerRadius::same(10))
 }
 
+/// Fix the scan picks: rescue mode for worn sticks when one works, else normal.
+fn recommended(res: &ScanResult) -> StickFix {
+    match res.rescue.first() {
+        Some(o) if res.rating == Rating::Unfixable => o.fix,
+        _ => res.fix,
+    }
+}
+
+/// Row of mode buttons (Normal + rescue modes that work). Returns new pick.
+fn mode_picker(ui: &mut Ui, res: &ScanResult, current: Option<StickFix>) -> Option<StickFix> {
+    let mut out = None;
+    let opts = std::iter::once((res.fix, "Normal".to_string())).chain(res.rescue.iter().map(|o| (o.fix, o.fix.mode.label().to_string())));
+    ui.horizontal_wrapped(|ui| {
+        for (f, label) in opts {
+            let on = current.is_some_and(|c| c.mode == f.mode);
+            let b = egui::Button::selectable(on, RichText::new(label).size(12.5)).corner_radius(CornerRadius::same(10));
+            if ui.add(b).on_hover_text(f.mode.blurb()).clicked() && !on {
+                out = Some(f);
+            }
+        }
+    });
+    out
+}
+
 fn grid_kv(ui: &mut Ui, rows: &[(&str, String)]) {
     egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing(vec2(18.0, 2.0)).show(ui, |ui| {
         for (k, v) in rows {
@@ -1025,13 +1139,17 @@ mod tests {
 
     /// Fake hands: drifting left stick, healthy right stick. Spins when tutorial says spin.
     fn feed(app: &mut App, frame: u32) {
+        feed_rest(app, frame, (0.18, -0.09));
+    }
+
+    fn feed_rest(app: &mut App, frame: u32, rest: (f32, f32)) {
         let n = ((frame as f32) * 1.7).sin() * 0.02;
         let (l, r) = match app.scan_phase() {
             Some(Phase::Spin) => {
                 let a = frame as f32 * 0.35;
                 ((a.cos(), a.sin()), (a.cos(), a.sin()))
             }
-            _ => ((0.18 + n, -0.09 + n * 0.5), (0.01 * n, -0.005)),
+            _ => ((rest.0 + n, rest.1 + n * 0.5), (0.01 * n, -0.005)),
         };
         app.test_vr = Some(vec![vr_stick("TEST_LEFT", 1, l), vr_stick("TEST_RIGHT", 2, r)]);
     }
@@ -1061,6 +1179,7 @@ mod tests {
         app.steamvr_dir = true;
         app.vr_driver = true;
         app.steamvr_on = true;
+        app.test_vr = Some(vec![]); // no real SteamVR checks on first frame
         let mut h = Harness::builder().with_size(vec2(1000.0, 900.0)).build_ui_state(|ui, a: &mut App| a.draw(ui), app);
         let mut f = 0;
         run_frames(&mut h, 3, &mut f);
@@ -1153,8 +1272,17 @@ mod tests {
             full_name: "Rift S - Left controller".into(),
             model: "Oculus Rift S (Left Controller)".into(),
             applied: false,
+            chosen: StickFix::default(),
             name: "Left controller".into(),
-            result: ScanResult { fix: StickFix { cx: 0.5, cy: 0.0, deadzone: 0.5, outer: 1.0 }, rating: Rating::Unfixable, drift: 0.6, percent_fixed: 80.0, full_range: true, note: "worn".into() },
+            result: ScanResult {
+                fix: StickFix { cx: 0.5, cy: 0.0, deadzone: 0.5, outer: 1.0, ..Default::default() },
+                rating: Rating::Unfixable,
+                drift: 0.6,
+                percent_fixed: 80.0,
+                full_range: true,
+                note: "worn".into(),
+                rescue: vec![],
+            },
         }];
         app.results_model = "Oculus Rift S (Left Controller)".into();
         app.page = Page::Results;
@@ -1170,6 +1298,86 @@ mod tests {
         h.get_by_label("Apply anyway").click();
         h.run_steps(2);
         assert!(h.state().cfg.fixes.contains_key("vr:TEST_LEFT"));
+    }
+
+    /// Broken stick that rests at full back (like dev's Rift S): scan picks
+    /// Rescue mode by itself, driver gets it, user can switch modes.
+    #[test]
+    fn ui_rescue_flow() {
+        let _g = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("bubbystick_test3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("BUBBYSTICK_DATA", &dir) };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, false, Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        app.speed = 0.05;
+        app.steamvr_dir = true;
+        app.vr_driver = true;
+        app.vr_outdated = false;
+        app.steamvr_on = true;
+        app.test_vr = Some(vec![]); // no real SteamVR checks on first frame
+        let mut h = Harness::builder().with_size(vec2(1000.0, 1000.0)).build_ui_state(|ui, a: &mut App| a.draw(ui), app);
+        let mut f = 0u32;
+        let stuck = (0.0, -0.95);
+        let run = |h: &mut Harness<'_, App>, n: u32, f: &mut u32| {
+            for _ in 0..n {
+                *f += 1;
+                feed_rest(h.state_mut(), *f, stuck);
+                h.step();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        run(&mut h, 3, &mut f);
+        h.get_by_label("Scan drift").click();
+        run(&mut h, 2, &mut f);
+        h.get_by_label("Start test").click();
+        let t = Instant::now();
+        while h.state().page != Page::Results && t.elapsed() < Duration::from_secs(10) {
+            run(&mut h, 5, &mut f);
+        }
+        assert!(h.state().page == Page::Results);
+        let left = h.state().results.iter().find(|r| r.name == "Left controller").unwrap();
+        assert_eq!(left.result.rating, Rating::Unfixable, "{:?}", left.result);
+        assert!(left.applied, "rescue auto applied");
+        assert_eq!(left.chosen.mode, Mode::BlockDrift, "{:?}", left.result.rescue);
+        h.get_by_label("Rescue mode: Block drift side");
+        h.get_by_label_contains("of drift blocked");
+        h.get_by_label("Time for new sticks");
+        let drv = std::fs::read_to_string(dir.join("vr_fix.cfg")).unwrap();
+        let line = drv.lines().find(|l| l.starts_with("stick TEST_LEFT")).expect("left in driver cfg");
+        assert_eq!(line.split_whitespace().count(), 9, "{line}");
+        assert_eq!(line.split_whitespace().nth(6), Some("3"), "{line}");
+
+        // user wants forward only
+        h.get_by_label("Forward only").click();
+        run(&mut h, 3, &mut f);
+        assert_eq!(h.state().cfg.fixes["vr:TEST_LEFT"].fix.mode, Mode::Forward);
+        h.get_by_label("Rescue mode: Forward only");
+        let drv = std::fs::read_to_string(dir.join("vr_fix.cfg")).unwrap();
+        assert!(drv.lines().any(|l| l.starts_with("stick TEST_LEFT") && l.split_whitespace().nth(6) == Some("1")), "{drv}");
+        // stuck stick now gives nothing to game, forward push walks
+        let fx = h.state().cfg.fixes["vr:TEST_LEFT"].fix;
+        assert_eq!(fx.apply(0.0, -0.95), (0.0, 0.0));
+        assert!(fx.apply(0.0, 1.0).1 > 0.95);
+
+        // home pill + settings picker
+        h.get_by_label("Done").click();
+        run(&mut h, 3, &mut f);
+        h.get_by_label("Rescue mode: Forward only");
+        h.get_by_label("rescue");
+        h.get_by_label("Settings").click();
+        run(&mut h, 3, &mut f);
+        h.get_by_label_contains("Left controller").click();
+        run(&mut h, 10, &mut f);
+        h.get_by_label("Normal").click();
+        run(&mut h, 3, &mut f);
+        assert_eq!(h.state().cfg.fixes["vr:TEST_LEFT"].fix.mode, Mode::Normal);
+        h.get_by_label("Reset to scan").click();
+        run(&mut h, 3, &mut f);
+        assert_eq!(h.state().cfg.fixes["vr:TEST_LEFT"].fix.mode, Mode::BlockDrift);
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Renders every page to docs/screenshots (run: cargo test ui_screenshots -- --ignored)
@@ -1189,6 +1397,7 @@ mod tests {
         app.steamvr_dir = true;
         app.vr_driver = true;
         app.steamvr_on = true;
+        app.test_vr = Some(vec![]); // no real SteamVR checks on first frame
         let mut h = Harness::builder().with_size(vec2(1000.0, 760.0)).wgpu().build_ui_state(|ui, a: &mut App| a.draw(ui), app);
         let mut f = 0;
         let shot = |h: &mut Harness<'_, App>, name: &str| {
@@ -1219,6 +1428,56 @@ mod tests {
         h.get_by_label_contains("Left controller").click();
         run_frames(&mut h, 10, &mut f);
         shot(&mut h, "6_settings");
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rescue screens to docs/screenshots (run: cargo test ui_screenshots_rescue -- --ignored)
+    #[test]
+    #[ignore]
+    fn ui_screenshots_rescue() {
+        let _g = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/screenshots");
+        let dir = std::env::temp_dir().join(format!("bubbystick_shots2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("BUBBYSTICK_DATA", &dir) };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, false, Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        app.speed = 0.15;
+        app.steamvr_dir = true;
+        app.vr_driver = true;
+        app.vr_outdated = false;
+        app.steamvr_on = true;
+        app.test_vr = Some(vec![]); // no real SteamVR checks on first frame
+        let mut h = Harness::builder().with_size(vec2(1000.0, 860.0)).wgpu().build_ui_state(|ui, a: &mut App| a.draw(ui), app);
+        let mut f = 0u32;
+        let run = |h: &mut Harness<'_, App>, n: u32, f: &mut u32| {
+            for _ in 0..n {
+                *f += 1;
+                feed_rest(h.state_mut(), *f, (0.03, -0.93));
+                h.step();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let shot = |h: &mut Harness<'_, App>, name: &str| h.render().expect("render").save(out.join(format!("{name}.png"))).unwrap();
+        run(&mut h, 3, &mut f);
+        h.get_by_label("Scan drift").click();
+        run(&mut h, 3, &mut f);
+        h.get_by_label("Start test").click();
+        while h.state().page != Page::Results {
+            run(&mut h, 5, &mut f);
+        }
+        run(&mut h, 5, &mut f);
+        shot(&mut h, "7_rescue_results");
+        h.get_by_label("Done").click();
+        run(&mut h, 60, &mut f);
+        shot(&mut h, "8_home_rescue");
+        h.get_by_label("Settings").click();
+        run(&mut h, 3, &mut f);
+        h.get_by_label_contains("Left controller").click();
+        run(&mut h, 10, &mut f);
+        shot(&mut h, "9_settings_rescue");
         drop(h);
         let _ = std::fs::remove_dir_all(&dir);
     }

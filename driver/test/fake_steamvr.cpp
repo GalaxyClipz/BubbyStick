@@ -160,6 +160,31 @@ int main(int argc, char** argv) {
     in->UpdateScalarComponent(rx, 0.25f, 0);
     CHECK(fabsf(last(rx) - 0.25f) < 1e-6, "right stick no fix = untouched");
 
+    // rescue modes (5 old fields still work above; new 8-field lines)
+    auto setcfg = [&](const char* line) { FILE* g = _wfopen(cfg.c_str(), L"w"); fprintf(g, "enabled 1\n%s\n", line); fclose(g); Sleep(1100); };
+    auto push = [&](float x, float y) { in->UpdateScalarComponent(lx, x, 0); in->UpdateScalarComponent(ly, y, 0); };
+    setcfg("stick TEST_LEFT 0 0 0.2 1 1 0 0");
+    push(0.0f, -1.0f);
+    CHECK(last(lx) == 0.0f && last(ly) == 0.0f, "forward only: back drift blocked (%.3f %.3f)", last(lx), last(ly));
+    push(0.7f, 1.0f);
+    CHECK(last(lx) == 0.0f && fabsf(last(ly) - 1.0f) < 1e-5, "forward only: forward full, side dropped (%.3f %.3f)", last(lx), last(ly));
+    setcfg("stick TEST_LEFT 0 0 0.2 1 2 0 0");
+    push(-1.0f, 0.5f);
+    CHECK(fabsf(last(lx) + 1.0f) < 1e-5 && last(ly) == 0.0f, "turn only (%.3f %.3f)", last(lx), last(ly));
+    setcfg("stick TEST_LEFT 0 0 0.1 1 3 -1.5708 0.785");
+    push(0.2f, -0.9f);
+    CHECK(last(lx) == 0.0f && last(ly) == 0.0f, "block drift side: drift blocked (%.3f %.3f)", last(lx), last(ly));
+    push(-1.0f, 0.0f);
+    CHECK(fabsf(last(lx) + 1.0f) < 1e-5 && fabsf(last(ly)) < 1e-5, "block drift side: strafe works (%.3f %.3f)", last(lx), last(ly));
+    setcfg("stick TEST_LEFT 0 0 0.5 1 4 0 0");
+    push(0.3f, 0.3f);
+    CHECK(last(lx) == 0.0f && last(ly) == 0.0f, "push to go: small ignored");
+    push(0.6f, 0.0f);
+    CHECK(fabsf(last(lx) - 1.0f) < 1e-5, "push to go: hard push full (%.3f)", last(lx));
+    setcfg("stick TEST_LEFT 0 0 0.2 1 99 nan 7");
+    push(0.0f, -1.0f);
+    CHECK(fabsf(last(ly) + 1.0f) < 1e-5, "bad mode -> normal (%.3f)", last(ly));
+
     // disable
     f = _wfopen(cfg.c_str(), L"w"); fprintf(f, "enabled 0\nstick TEST_LEFT 0.2 0 0.1 1\n"); fclose(f);
     Sleep(1100);

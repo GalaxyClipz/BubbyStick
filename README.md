@@ -23,6 +23,7 @@ The Rift S has no deadzone setting, so a worn thumbstick keeps walking or turnin
 - 🧪 **20-second guided scan**: hands off, spin full circles, let go
 - 📊 **Shows how much drift it fixed** as a percentage, with a rating for each stick
 - 🔧 **Fixes it automatically**, and you can fine-tune with sliders if you want
+- 🛟 **Rescue mode for badly worn sticks**: blocks the directions the drift pulls toward, or locks the stick to forward only or turn only, so a dead stick is still usable
 - 🛑 **Tells you when a stick is too worn** to fix, with a **Find Parts Online** button
 - ♻️ **One-click revert** that puts everything back to stock
 - 🪶 Written in Rust: one ~16 MB exe that uses little CPU
@@ -61,7 +62,23 @@ Ratings:
 | ✅ No drift | Stick is healthy, nothing changed |
 | 🟢 Fixed | Small drift, should feel normal |
 | 🟡 Fixed, small tradeoff | Bigger drift; a slightly larger deadzone ignores tiny moves near the center |
-| 🔴 Too worn | Software can't fix it well. The fix is **not** applied automatically (the stick could feel dead); you can click **Apply anyway**. The app also offers **Find Parts Online** |
+| 🛟 Rescue mode | Too worn for a normal fix, but drift goes mostly one way. A Rescue mode is applied automatically (see below) |
+| 🔴 Too worn | Software can't fix it well, and no Rescue mode fits. The fix is **not** applied automatically (the stick could feel dead); you can click **Apply anyway**. The app also offers **Find Parts Online** |
+
+## Rescue mode (for really bad drift)
+
+Some sticks drift so badly that a normal deadzone would have to cover most of the stick. Rescue mode gives up some directions so the drift can't reach the game at all. The scan tests every mode against your stick and only offers the ones that block at least 97% of the drift. It picks the best one for you, and you can switch any time on the results screen or in Settings.
+
+| Mode | What works | Good for |
+|---|---|---|
+| **Block drift side** | Every direction except the slice your drift points at | Drift that pulls one way (the usual case). Picked first when it fits |
+| **Forward only** | Only pushing up | Left stick: walk with it, turn and back up with the right stick |
+| **Turn only** | Only left and right | Right stick: snap or smooth turning |
+| **Push to go** | Only hard pushes, at full speed | Small drift in every direction |
+
+The orange shape on the 3D stick shows where the stick does nothing.
+
+<p align="center"><img src="docs/screenshots/7_rescue_results.png" width="600" alt="Rescue mode results"></p>
 
 ## Limits
 

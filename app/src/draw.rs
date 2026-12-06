@@ -88,10 +88,15 @@ pub fn stick(ui: &mut Ui, size: f32, raw: (f32, f32), out: (f32, f32), fix: Opti
 
     // deadzone + fixed center
     if let Some(f) = fix {
-        let fc = to(f.cx, f.cy);
-        p.circle_filled(fc, f.deadzone * r, Color32::from_rgba_unmultiplied(255, 181, 71, 28));
-        p.circle_stroke(fc, f.deadzone * r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 181, 71, 120)));
-        p.circle_stroke(fc, f.outer * r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(46, 197, 255, 60)));
+        if f.mode == crate::fix::Mode::Normal {
+            // round deadzone may sit off center: draw circle directly
+            let fc = to(f.cx, f.cy);
+            p.circle_filled(fc, f.deadzone * r, Color32::from_rgba_unmultiplied(255, 181, 71, 28));
+            p.circle_stroke(fc, f.deadzone * r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 181, 71, 120)));
+            p.circle_stroke(fc, f.outer * r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(46, 197, 255, 60)));
+        } else {
+            dead_zone_shape(&p, c, r, &f);
+        }
     }
 
     // recent raw dots (drift trail)
@@ -115,6 +120,38 @@ pub fn stick(ui: &mut Ui, size: f32, raw: (f32, f32), out: (f32, f32), fix: Opti
     radial(&p, tip, cap_r, tip + vec2(-cap_r * 0.35, -cap_r * 0.45) - lean * cap_r * 0.2, Color32::from_rgb(150, 130, 255), Color32::from_rgb(60, 40, 150));
     p.circle_stroke(tip, cap_r * 0.72, Stroke::new(1.0, Color32::from_white_alpha(40)));
     radial(&p, tip + vec2(-cap_r * 0.3, -cap_r * 0.35), cap_r * 0.28, tip + vec2(-cap_r * 0.3, -cap_r * 0.35), Color32::from_white_alpha(90), Color32::from_white_alpha(0));
+}
+
+/// Shade where stick does nothing (works for every mode): walk rays out from
+/// center, find where output starts, fill that fan.
+fn dead_zone_shape(p: &egui::Painter, c: Pos2, r: f32, f: &StickFix) {
+    const N: usize = 72;
+    let fill = Color32::from_rgba_unmultiplied(255, 181, 71, 30);
+    let mut mesh = Mesh::default();
+    let mut edge = Vec::with_capacity(N + 1);
+    for i in 0..=N {
+        let a = i as f32 / N as f32 * TAU;
+        let (ca, sa) = (a.cos(), a.sin());
+        let mut d = 1.0;
+        for k in 1..=40 {
+            let t = k as f32 / 40.0;
+            let (x, y) = f.apply(ca * t, sa * t);
+            if x != 0.0 || y != 0.0 {
+                d = t - 0.0125;
+                break;
+            }
+        }
+        edge.push(c + vec2(ca, -sa) * d * r);
+    }
+    mesh.colored_vertex(c, fill);
+    for e in &edge {
+        mesh.colored_vertex(*e, fill);
+    }
+    for i in 0..N as u32 {
+        mesh.add_triangle(0, i + 1, i + 2);
+    }
+    p.add(mesh);
+    p.add(Shape::line(edge, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 181, 71, 120))));
 }
 
 /// Big ring with percent in middle.

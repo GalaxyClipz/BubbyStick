@@ -179,6 +179,16 @@ fn registered_drivers() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Installed add-on is from older BubbyStick (needs update for new features).
+pub fn driver_outdated() -> bool {
+    let dll = driver_dir().join("bin/win64/driver_00bubbystick.dll");
+    match std::fs::metadata(&dll) {
+        Ok(m) if m.len() != DRIVER_DLL.len() as u64 => true,
+        Ok(_) => std::fs::read(&dll).map(|b| b != DRIVER_DLL).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 pub fn driver_installed() -> bool {
     let me = driver_dir();
     registered_drivers().iter().any(|d| PathBuf::from(d) == me) && me.join("bin/win64/driver_00bubbystick.dll").exists()
@@ -208,7 +218,21 @@ pub fn install_driver() -> Result<(), String> {
     // dll may be locked if SteamVR running with old copy; skip if same bytes
     let dll = bin.join("driver_00bubbystick.dll");
     if std::fs::read(&dll).ok().as_deref() != Some(DRIVER_DLL) {
-        std::fs::write(&dll, DRIVER_DLL).map_err(|e| format!("Close SteamVR first, then try again. ({e})"))?;
+        if std::fs::write(&dll, DRIVER_DLL).is_err() {
+            // old copy locked by running SteamVR: close it, retry
+            if !test_mode() {
+                kill_steamvr();
+            }
+            let mut last = Ok(());
+            for _ in 0..12 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                last = std::fs::write(&dll, DRIVER_DLL);
+                if last.is_ok() {
+                    break;
+                }
+            }
+            last.map_err(|e| format!("Close SteamVR first, then try again. ({e})"))?;
+        }
     }
     vrpathreg(&["adddriver", &d.to_string_lossy()])
 }
@@ -229,7 +253,10 @@ pub fn write_config(enabled: bool, fixes: &[(String, StickFix)]) -> Result<(), S
     for (serial, f) in fixes {
         let f = f.sane();
         let serial: String = serial.chars().map(|c| if c.is_whitespace() { '_' } else { c }).take(47).collect();
-        s.push_str(&format!("stick {serial} {:.4} {:.4} {:.4} {:.4}\n", f.cx, f.cy, f.deadzone, f.outer));
+        s.push_str(&format!(
+            "stick {serial} {:.4} {:.4} {:.4} {:.4} {} {:.4} {:.4}\n",
+            f.cx, f.cy, f.deadzone, f.outer, f.mode.code(), f.angle, f.width
+        ));
     }
     let tmp = dir.join("vr_fix.cfg.tmp");
     std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
@@ -270,16 +297,20 @@ pub fn restart_steamvr() {
         return;
     }
     std::thread::spawn(|| {
-        for name in ["vrmonitor.exe", "vrserver.exe", "vrcompositor.exe", "vrdashboard.exe"] {
-            let mut c = Command::new("taskkill");
-            c.args(["/IM", name, "/F"]);
-            #[cfg(windows)]
-            c.creation_flags(NO_WINDOW);
-            let _ = c.output();
-        }
+        kill_steamvr();
         std::thread::sleep(std::time::Duration::from_secs(3));
         let _ = open::that("steam://run/250820");
     });
+}
+
+fn kill_steamvr() {
+    for name in ["vrmonitor.exe", "vrserver.exe", "vrcompositor.exe", "vrdashboard.exe"] {
+        let mut c = Command::new("taskkill");
+        c.args(["/IM", name, "/F"]);
+        #[cfg(windows)]
+        c.creation_flags(NO_WINDOW);
+        let _ = c.output();
+    }
 }
 
 pub fn role_name(role: i32) -> &'static str {
