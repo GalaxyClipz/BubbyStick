@@ -86,6 +86,8 @@ pub struct App {
     vr_driver: bool,
     /// installed SteamVR add-on older than this app
     vr_outdated: bool,
+    /// OpenXR layer (fix for Meta-runtime games) installed
+    xr_layer: bool,
     steamvr_dir: bool,
     steamvr_on: bool,
     last_slow_check: Instant,
@@ -128,6 +130,7 @@ impl App {
             vr_sticks: vec![],
             vr_driver: vr::driver_installed(),
             vr_outdated: vr::driver_outdated(),
+            xr_layer: false,
             steamvr_dir: vr::steamvr_dir().is_some(),
             steamvr_on: false,
             last_slow_check: Instant::now() - Duration::from_secs(60),
@@ -148,6 +151,10 @@ impl App {
             speed: 1.0,
             last_url: None,
         };
+        // keep OpenXR layer current so Meta-runtime games get the fix too
+        if !vr::test_mode() && (app.vr_driver || !app.cfg.vr_fixes().is_empty()) {
+            app.xr_layer = vr::xr_layer_installed() || vr::install_xr_layer().is_ok();
+        }
         app.push_fixes();
         app
     }
@@ -155,7 +162,7 @@ impl App {
     /// Send saved fixes to driver + pad engine.
     fn push_fixes(&mut self) {
         if self.vr_driver || !self.cfg.vr_fixes().is_empty() {
-            let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes());
+            let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes());
         }
         let mut s = self.engine.shared.lock().unwrap();
         s.enabled = self.cfg.enabled;
@@ -385,6 +392,8 @@ impl App {
             }
             self.vr_driver = vr::driver_installed();
         }
+        vr::uninstall_xr_layer();
+        self.xr_layer = false;
         config::set_autostart(false);
         self.cfg = Config::default();
         self.cfg.save();
@@ -437,10 +446,11 @@ impl App {
                 clicked = ui.add(primary("Set up VR")).clicked();
             }));
             if clicked {
+                self.xr_layer = vr::install_xr_layer().is_ok();
                 match vr::install_driver() {
                     Ok(()) => {
                         self.vr_driver = true;
-                        let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes());
+                        let _ = vr::write_config(self.cfg.enabled, &self.cfg.vr_fixes(), &self.cfg.vr_hand_fixes());
                         if self.steamvr_on {
                             vr::restart_steamvr();
                             self.toast("VR helper added. Restarting SteamVR...", GOOD);
@@ -563,7 +573,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 let note = if d.kind == Kind::Vr {
-                    "VR fix lives inside SteamVR. Works in every SteamVR game. This app can stay closed."
+                    "VR fix works in SteamVR games and OpenXR games on Meta's runtime. This app can stay closed."
                 } else {
                     "Normal controller fix runs in BubbyStick. Keep it in the tray (starts with Windows)."
                 };
@@ -785,8 +795,9 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(RichText::new(format!(
-                "VR helper: {}   ·   ViGEmBus: {}   ·   HidHide: {}",
+                "VR helper: {}   ·   Meta/OpenXR games: {}   ·   ViGEmBus: {}   ·   HidHide: {}",
                 if self.vr_driver { "installed" } else { "not installed" },
+                if self.xr_layer { "fixed too" } else { "off" },
                 if self.vigem { "yes" } else { "no" },
                 if self.hidhide { "yes" } else { "no" }
             )).color(TEXT_DIM).size(12.0));
@@ -1220,6 +1231,9 @@ mod tests {
         assert!(!cfg.fixes.contains_key("vr:TEST_RIGHT"));
         let drv = std::fs::read_to_string(dir.join("vr_fix.cfg")).unwrap();
         assert!(drv.contains("enabled 1") && drv.contains("stick TEST_LEFT"), "{drv}");
+        // OpenXR layer copy by hand (left = 1), right healthy = no line
+        assert!(drv.lines().any(|l| l.starts_with("hand 1 ")), "{drv}");
+        assert!(!drv.lines().any(|l| l.starts_with("hand 2 ")), "{drv}");
 
         // back home: pill shows fix
         h.get_by_label("Done").click();
@@ -1356,6 +1370,7 @@ mod tests {
         h.get_by_label("Rescue mode: Forward only");
         let drv = std::fs::read_to_string(dir.join("vr_fix.cfg")).unwrap();
         assert!(drv.lines().any(|l| l.starts_with("stick TEST_LEFT") && l.split_whitespace().nth(6) == Some("1")), "{drv}");
+        assert!(drv.lines().any(|l| l.starts_with("hand 1 ") && l.split_whitespace().nth(6) == Some("1")), "layer gets forward only too: {drv}");
         // stuck stick now gives nothing to game, forward push walks
         let fx = h.state().cfg.fixes["vr:TEST_LEFT"].fix;
         assert_eq!(fx.apply(0.0, -0.95), (0.0, 0.0));

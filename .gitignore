@@ -5,3 +5,5 @@ driver/obj/
 *.lib
 *.exp
 /BubbyStick.exe
+tools/vr_tune_backup/
+tools/vr_tune.ps1

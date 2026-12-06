@@ -15,6 +15,10 @@ const MAGIC: u32 = 0x5256_5342;
 /// Driver dll, packed inside exe so app is one file.
 static DRIVER_DLL: &[u8] = include_bytes!("../../driver/00bubbystick/bin/win64/driver_00bubbystick.dll");
 static DRIVER_MANIFEST: &[u8] = include_bytes!("../../driver/00bubbystick/driver.vrdrivermanifest");
+/// OpenXR layer: fixes sticks in OpenXR games on Meta/Oculus runtime (no SteamVR).
+static XR_DLL: &[u8] = include_bytes!("../../driver/xr/bin/bubbystick_xr_layer.dll");
+static XR_JSON: &[u8] = include_bytes!("../../driver/xr/bubbystick_xr_layer.json");
+const XR_KEY: &str = r"HKCU\Software\Khronos\OpenXR\1\ApiLayers\Implicit";
 
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
@@ -246,7 +250,7 @@ pub fn uninstall_driver() -> Result<(), String> {
 }
 
 /// Write fixes for driver. Driver picks it up within ~1s.
-pub fn write_config(enabled: bool, fixes: &[(String, StickFix)]) -> Result<(), String> {
+pub fn write_config(enabled: bool, fixes: &[(String, StickFix)], hands: &[(i32, StickFix)]) -> Result<(), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut s = format!("enabled {}\n", enabled as i32);
@@ -255,6 +259,14 @@ pub fn write_config(enabled: bool, fixes: &[(String, StickFix)]) -> Result<(), S
         let serial: String = serial.chars().map(|c| if c.is_whitespace() { '_' } else { c }).take(47).collect();
         s.push_str(&format!(
             "stick {serial} {:.4} {:.4} {:.4} {:.4} {} {:.4} {:.4}\n",
+            f.cx, f.cy, f.deadzone, f.outer, f.mode.code(), f.angle, f.width
+        ));
+    }
+    // per hand copy for OpenXR layer (it can't see serials)
+    for (hand, f) in hands {
+        let f = f.sane();
+        s.push_str(&format!(
+            "hand {hand} {:.4} {:.4} {:.4} {:.4} {} {:.4} {:.4}\n",
             f.cx, f.cy, f.deadzone, f.outer, f.mode.code(), f.angle, f.width
         ));
     }
@@ -301,6 +313,57 @@ pub fn restart_steamvr() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         let _ = open::that("steam://run/250820");
     });
+}
+
+fn xr_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("BubbyStick").join("xr_layer")
+}
+
+fn reg(args: &[&str]) -> bool {
+    let mut c = Command::new("reg");
+    c.args(args);
+    #[cfg(windows)]
+    c.creation_flags(NO_WINDOW);
+    c.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// OpenXR layer files present, current, and registered.
+pub fn xr_layer_installed() -> bool {
+    let d = xr_dir();
+    let json = d.join("bubbystick_xr_layer.json");
+    std::fs::read(d.join("bubbystick_xr_layer.dll")).ok().as_deref() == Some(XR_DLL)
+        && json.exists()
+        && reg(&["query", XR_KEY, "/v", &json.to_string_lossy()])
+}
+
+/// Install/refresh OpenXR layer (per user, no admin). Safe to call often.
+pub fn install_xr_layer() -> Result<(), String> {
+    if test_mode() {
+        return Ok(());
+    }
+    let d = xr_dir();
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let dll = d.join("bubbystick_xr_layer.dll");
+    if std::fs::read(&dll).ok().as_deref() != Some(XR_DLL) {
+        // locked while a VR game runs: keep old copy, retry next start
+        std::fs::write(&dll, XR_DLL).map_err(|e| format!("Close VR games, then try again. ({e})"))?;
+    }
+    let json = d.join("bubbystick_xr_layer.json");
+    std::fs::write(&json, XR_JSON).map_err(|e| e.to_string())?;
+    if reg(&["add", XR_KEY, "/v", &json.to_string_lossy(), "/t", "REG_DWORD", "/d", "0", "/f"]) {
+        Ok(())
+    } else {
+        Err("Could not register OpenXR layer.".into())
+    }
+}
+
+pub fn uninstall_xr_layer() {
+    if test_mode() {
+        return;
+    }
+    let d = xr_dir();
+    let _ = reg(&["delete", XR_KEY, "/v", &d.join("bubbystick_xr_layer.json").to_string_lossy(), "/f"]);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 fn kill_steamvr() {

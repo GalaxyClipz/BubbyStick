@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdint>
 #include "openvr_driver.h"
+#include "fix_common.h"
 
 using namespace vr;
 
@@ -38,8 +39,6 @@ static HANDLE g_map = nullptr;
 static SharedBlock* g_shared = nullptr;
 
 // ---------- stick state ----------
-// mode: 0 normal, 1 forward only, 2 turn only, 3 block drift side, 4 push to go (same as app fix.rs Mode)
-struct StickFix { bool on = false; float cx = 0, cy = 0, dz = 0, outer = 1; int mode = 0; float angle = 0, width = 0; };
 struct Stick {
     PropertyContainerHandle_t container = 0;
     VRInputComponentHandle_t hx = 0, hy = 0;
@@ -91,15 +90,7 @@ static void LoadConfig() {
         else if (g_cfgCount < 8 &&
                  sscanf(line, "stick %47s %f %f %f %f %d %f %f", e.serial, &e.fix.cx, &e.fix.cy, &e.fix.dz, &e.fix.outer,
                         &e.fix.mode, &e.fix.angle, &e.fix.width) >= 5) {
-            // sanity clamp so bad file never breaks stick
-            if (e.fix.dz < 0) e.fix.dz = 0;
-            if (e.fix.dz > 0.9f) e.fix.dz = 0.9f;
-            if (e.fix.outer < e.fix.dz + 0.05f) e.fix.outer = e.fix.dz + 0.05f;
-            if (e.fix.outer > 1.0f) e.fix.outer = 1.0f;
-            if (fabsf(e.fix.cx) > 0.9f || fabsf(e.fix.cy) > 0.9f) continue;
-            if (e.fix.mode < 0 || e.fix.mode > 4) e.fix.mode = 0;
-            if (!(e.fix.angle >= -3.2f && e.fix.angle <= 3.2f)) e.fix.angle = 0;
-            if (!(e.fix.width >= 0 && e.fix.width <= 1.6f)) e.fix.width = 0;
+            if (!SanitizeFix(e.fix)) continue;
             e.fix.on = true;
             g_cfg[g_cfgCount++] = e;
         }
@@ -119,29 +110,6 @@ static void MaybeReloadConfig() {
     LoadConfig();
     for (uint32_t i = 0; i < g_stickCount; i++) ApplyCfgToStick(g_sticks[i], (int)i);
     Log("BubbyStick: config loaded, %d stick fixes, enabled=%d", g_cfgCount, g_enabled ? 1 : 0);
-}
-
-static float AngDiff(float a, float b) {
-    const float PI = 3.14159265f, TAU = 6.2831853f;
-    float d = fmodf(a - b, TAU);
-    if (d < 0) d += TAU;
-    return d > PI ? d - TAU : d;
-}
-
-// mirrors app fix.rs StickFix::apply
-static void Correct(const StickFix& f, float x, float y, float& ox, float& oy) {
-    if (!f.on) { ox = x; oy = y; return; }
-    float dx = x - f.cx, dy = y - f.cy;
-    float span = f.outer - f.dz;
-    if (span < 1e-3f) span = 1e-3f;
-    auto ramp = [&](float v) { if (v <= f.dz) return 0.0f; float m = (v - f.dz) / span; return m > 1 ? 1.0f : m; };
-    if (f.mode == 1) { ox = 0; oy = ramp(dy); return; }
-    if (f.mode == 2) { float m = ramp(fabsf(dx)); ox = dx < 0 ? -m : m; oy = 0; return; }
-    float r = sqrtf(dx * dx + dy * dy);
-    if (r <= f.dz || r < 1e-6f) { ox = oy = 0; return; }
-    if (f.mode == 3 && fabsf(AngDiff(atan2f(dy, dx), f.angle)) < f.width) { ox = oy = 0; return; }
-    float m = f.mode == 4 ? 1.0f : ramp(r);
-    ox = dx / r * m; oy = dy / r * m;
 }
 
 static void FillInfo(Stick& s, int idx) {

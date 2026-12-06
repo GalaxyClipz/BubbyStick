@@ -19,10 +19,22 @@ if ($LASTEXITCODE -ne 0) { throw "driver build failed" }
 Remove-Item "$out\*.lib", "$out\*.exp" -ErrorAction SilentlyContinue
 "built $out\driver_00bubbystick.dll"
 
+# OpenXR layer (fixes sticks on Meta/Oculus runtime)
+$xo = "$root\xr\bin"
+New-Item -ItemType Directory -Force $xo | Out-Null
+& "$msvc\bin\Hostx64\x64\cl.exe" /nologo /LD /O2 /MT /EHsc /std:c++17 /W3 /D_CRT_SECURE_NO_WARNINGS /I"$root\include" "$root\xr\bubbystick_xr_layer.cpp" /Fo"$root\obj\\" /Fe"$xo\bubbystick_xr_layer.dll" /link shell32.lib ole32.lib
+if ($LASTEXITCODE -ne 0) { throw "xr layer build failed" }
+Remove-Item "$xo\*.lib", "$xo\*.exp" -ErrorAction SilentlyContinue
+"built $xo\bubbystick_xr_layer.dll"
+
 # test host (fake SteamVR)
 if ($args -contains "-test") {
     & "$msvc\bin\Hostx64\x64\cl.exe" /nologo /O2 /MT /EHsc /std:c++17 /D_CRT_SECURE_NO_WARNINGS /I"$root\include" "$root\test\fake_steamvr.cpp" /Fo"$root\obj\\" /Fe"$root\obj\fake_steamvr.exe" /link shell32.lib ole32.lib
     if ($LASTEXITCODE -ne 0) { throw "test build failed" }
     & "$root\obj\fake_steamvr.exe" "$out\driver_00bubbystick.dll"
     if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
+    & "$msvc\bin\Hostx64\x64\cl.exe" /nologo /O2 /MT /EHsc /std:c++17 /D_CRT_SECURE_NO_WARNINGS /I"$root\include" "$root\test\fake_openxr.cpp" /Fo"$root\obj\\" /Fe"$root\obj\fake_openxr.exe" /link shell32.lib ole32.lib
+    if ($LASTEXITCODE -ne 0) { throw "xr test build failed" }
+    & "$root\obj\fake_openxr.exe" "$xo\bubbystick_xr_layer.dll"
+    if ($LASTEXITCODE -ne 0) { throw "xr layer tests failed" }
 }

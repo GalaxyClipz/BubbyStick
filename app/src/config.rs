@@ -57,6 +57,27 @@ impl Config {
             .collect()
     }
 
+    /// VR fixes by hand (1 left, 2 right) for OpenXR layer. Hand from stick name.
+    pub fn vr_hand_fixes(&self) -> Vec<(i32, StickFix)> {
+        use crate::fix::Hand;
+        let mut out: Vec<(i32, StickFix)> = vec![];
+        for (k, v) in &self.fixes {
+            if !k.starts_with("vr:") {
+                continue;
+            }
+            let stick = v.name.rsplit(" - ").next().unwrap_or("");
+            let hand = match Hand::from_name(stick) {
+                Hand::Left => 1,
+                Hand::Right => 2,
+                Hand::Unknown => continue,
+            };
+            if !out.iter().any(|(h, _)| *h == hand) {
+                out.push((hand, v.fix));
+            }
+        }
+        out
+    }
+
     pub fn has_pad_fixes(&self) -> bool {
         self.fixes.keys().any(|k| k.starts_with("pad:"))
     }

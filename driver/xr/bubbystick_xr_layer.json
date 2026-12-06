@@ -1,0 +1,11 @@
+{
+    "file_format_version": "1.0.0",
+    "api_layer": {
+        "name": "XR_APILAYER_BUBBYSTICK_drift_fix",
+        "library_path": ".\\bubbystick_xr_layer.dll",
+        "api_version": "1.0",
+        "implementation_version": "1",
+        "description": "BubbyStick: fixes thumbstick drift in OpenXR games on Meta/Oculus runtime",
+        "disable_environment": "DISABLE_BUBBYSTICK_XR"
+    }
+}

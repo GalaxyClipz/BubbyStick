@@ -33,6 +33,7 @@ The Rift S has no deadzone setting, so a worn thumbstick keeps walking or turnin
 | Controller | Where the fix runs | App needs to stay open? |
 |---|---|---|
 | **VR (Rift S, Touch, Index, any SteamVR controller)** | A small SteamVR add-on (`00bubbystick`) fixes stick values inside SteamVR before any game sees them | **No.** It's permanent until you revert |
+| **VR games on Meta's own runtime (OpenXR games when Meta/Oculus is the active OpenXR runtime)** | A small OpenXR layer fixes thumbstick values inside the game's OpenXR calls. It turns itself off under SteamVR so sticks are never fixed twice | **No** |
 | **Normal pads (Xbox, PS, generic)** | BubbyStick reads the real pad, fixes it, and sends a virtual Xbox pad ([ViGEmBus](https://github.com/nefarius/ViGEmBus)). [HidHide](https://github.com/nefarius/HidHide) hides the real pad from games | **Yes**, minimized to the tray. It starts with Windows automatically |
 
 The VR add-on doesn't touch game files, so it's safe with anti-cheat. It never adds devices; it only adjusts thumbstick X/Y values from other drivers.
@@ -82,7 +83,8 @@ The orange shape on the 3D stick shows where the stick does nothing.
 
 ## Limits
 
-- The VR fix covers **SteamVR games** (most PC VR games, including non-Steam ones that run through SteamVR). Games that run only on the Meta/Oculus runtime without SteamVR aren't covered yet.
+- The VR fix covers **SteamVR games** and **OpenXR games on the Meta runtime**. Older Oculus-SDK-only games (pre-OpenXR Oculus Store titles) aren't covered.
+- Scan your sticks once with SteamVR running. The fix is saved per hand, so OpenXR games on the Meta runtime use it too.
 - If HidHide can't hide an Xbox pad that uses XInput, games may see both the real pad and the fixed pad. Pick the fixed one in game, or use Steam Input's deadzone for that pad.
 - Two identical pads of the same model share one fix.
 
@@ -104,13 +106,16 @@ cargo build --release                                              # target\rele
 ```
 app/      Rust app (egui UI, scan + analysis, tray, gamepad fixer)
 driver/   SteamVR driver (C++): hooks IVRDriverInput thumbstick updates, applies the fix, shares raw values
+driver/xr/   OpenXR API layer (C++): same fix for OpenXR games on Meta/Oculus runtime
 driver/test/fake_steamvr.cpp   fake SteamVR host used for automated driver tests
+driver/test/fake_openxr.cpp    fake OpenXR loader + runtime used for automated layer tests
 tools/    soak test
 ```
 
 ## Credits
 
 - [OpenVR](https://github.com/ValveSoftware/openvr) driver header (BSD-3, Valve)
+- [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK) headers (Apache-2.0, Khronos)
 - [egui/eframe](https://github.com/emilk/egui), [gilrs](https://gitlab.com/gilrs-project/gilrs), [tray-icon](https://github.com/tauri-apps/tray-icon), [vigem-client](https://github.com/CasualX/vigem-client)
 - [ViGEmBus](https://github.com/nefarius/ViGEmBus) and [HidHide](https://github.com/nefarius/HidHide) by Nefarius
 
