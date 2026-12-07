@@ -60,8 +60,8 @@ fn desktop_lnk() -> Option<PathBuf> {
 }
 
 pub enum Outcome {
-    /// copied/updated: start installed copy
-    Installed(PathBuf),
+    /// copied/updated: start installed copy (true = first install)
+    Installed(PathBuf, bool),
     /// installed copy is running and older: user must quit it first
     Busy,
 }
@@ -105,7 +105,7 @@ pub fn install() -> Result<Outcome, String> {
     ] {
         run_hidden("reg", &["add", UNINSTALL_KEY, "/v", name, "/t", kind, "/d", val, "/f"]);
     }
-    Ok(Outcome::Installed(dst))
+    Ok(Outcome::Installed(dst, first))
 }
 
 /// Remove everything BubbyStick added, then the app itself.

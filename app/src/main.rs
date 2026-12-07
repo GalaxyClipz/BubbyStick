@@ -58,7 +58,14 @@ fn main() -> eframe::Result<()> {
     #[cfg(not(debug_assertions))]
     if !vr::test_mode() && std::env::var_os("BUBBYSTICK_NO_INSTALL").is_none() && !install::is_installed_copy() {
         match install::install() {
-            Ok(install::Outcome::Installed(exe)) => {
+            Ok(install::Outcome::Installed(exe, first)) => {
+                if first {
+                    message("BubbyStick is installed!
+
+Find it in the Start menu, on your Desktop, and in Settings > Apps (uninstall there anytime).
+
+You can delete the file you downloaded.", false);
+                }
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 if std::process::Command::new(&exe).args(&args).spawn().is_ok() {
                     return Ok(());
